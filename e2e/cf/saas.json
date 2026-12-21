@@ -1,0 +1,7 @@
+{
+  "xsappname":"router-example-app",
+  "displayName":"RS Approuter E2E",
+  "description":"Isolated router subscription validation",
+  "category":"Testing",
+  "appUrls":{"getDependencies":"https://login.example.com/callback/v1.0/dependencies","onSubscription":"https://login.example.com/callback/v1.0/tenants/{tenantId}"}
+}

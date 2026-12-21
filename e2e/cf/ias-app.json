@@ -1,0 +1,19 @@
+{
+  "authenticationMethod": "route",
+  "welcomeFile": "/user/currentUser",
+  "routes": [
+    {
+      "source": "^/user/(currentUser|attributes)$",
+      "target": "/$1",
+      "service": "sap-approuter-userapi",
+      "authenticationType": "ias"
+    },
+    {
+      "source": "^/restricted$",
+      "target": "/currentUser",
+      "service": "sap-approuter-userapi",
+      "authenticationType": "ias",
+      "scope": "catalog.read"
+    }
+  ]
+}

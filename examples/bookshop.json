@@ -1,0 +1,14 @@
+{
+  "welcomeFile": "/caprsbooks/index.html",
+  "authenticationMethod": "route",
+  "responseHeaders": [
+    {"name":"X-Content-Type-Options","value":"nosniff"},
+    {"name":"Referrer-Policy","value":"strict-origin-when-cross-origin"}
+  ],
+  "routes": [
+    {"source":"^/books(?:/index\\.html|/)?$", "redirect":"/caprsbooks/index.html", "authenticationType":"none"},
+    {"source":"^/caprsbooks/(.*)$", "target":"/caprsbooks/$1", "service":"html5-apps-repo-rt", "authenticationType":"none"},
+    {"source":"^/odata/v4/browse/\\$batch$", "destination":"srv-api", "httpMethods":["POST"], "csrfProtection":false, "authenticationType":"none"},
+    {"source":"^/odata/v4/browse/.*$", "destination":"srv-api", "httpMethods":["GET","HEAD"], "authenticationType":"none"}
+  ]
+}

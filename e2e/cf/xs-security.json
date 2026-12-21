@@ -1,0 +1,13 @@
+{
+  "xsappname": "router-example-app",
+  "tenant-mode": "shared",
+  "scopes": [
+    {"name":"$XSAPPNAME.Callback","description":"SaaS provisioning only","grant-as-authority-to-apps":["$XSAPPNAME(application,sap-provisioning,tenant-onboarding)"]},
+    {"name":"$XSAPPNAME.Read","description":"Read test catalog"}
+  ],
+  "role-templates": [{"name":"CatalogReader","description":"Test catalog reader","scope-references":["$XSAPPNAME.Read"]}],
+  "oauth2-configuration": {
+    "redirect-uris": ["https://login.example.com/login/callback","http://localhost:5091/login/callback"],
+    "credential-types": ["binding-secret","x509"]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "welcomeFile": "/index.html",
+  "authenticationMethod": "none",
+  "routes": [
+    {
+      "source": "^/index\\.html$",
+      "localDir": "public",
+      "httpMethods": ["GET", "HEAD"]
+    }
+  ]
+}

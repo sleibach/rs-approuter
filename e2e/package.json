@@ -1,0 +1,13 @@
+{
+  "name": "rs-approuter-compatibility",
+  "private": true,
+  "scripts": {
+    "test": "node parity.mjs"
+  },
+  "devDependencies": {
+    "@sap/approuter": "23.5.0"
+  },
+  "overrides": {
+    "ws": "^8.22.3"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "display-name":"RS Approuter IAS E2E",
+  "oauth2-configuration": {
+    "redirect-uris":["https://identity.example.com/login/callback","http://localhost:5092/login/callback"],
+    "credential-types":["binding-secret","x509"]
+  }
+}

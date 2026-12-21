@@ -1,0 +1,43 @@
+applications:
+  - name: rs-approuter-e2e
+    path: ../../target/lab-xsuaa
+    memory: 128M
+    disk_quota: 128M
+    instances: 2
+    stack: cflinuxfs5
+    buildpacks: [binary_buildpack]
+    command: ./rs-approuter
+    routes:
+      - route: login.example.com
+    health-check-type: http
+    health-check-http-endpoint: /-/health
+    env:
+      RS_PROVIDER: xsuaa
+      RS_SUBSCRIPTIONS: '{"directory":"./subscriptions","tenants":{}}'
+      RS_ORIGIN: https://login.example.com
+      RS_ACCESS_LOG: "true"
+      RS_RATE_PER_SECOND: "100"
+    services:
+      - rs-router-test-xsuaa
+      - rs-router-test-saas
+      - rs-router-test-destination
+      - rs-router-test-connectivity
+  - name: rs-approuter-ias-e2e
+    path: ../../target/lab-ias
+    memory: 128M
+    disk_quota: 128M
+    instances: 1
+    stack: cflinuxfs5
+    buildpacks: [binary_buildpack]
+    command: ./rs-approuter
+    routes:
+      - route: identity.example.com
+    health-check-type: http
+    health-check-http-endpoint: /-/health
+    env:
+      RS_PROVIDER: ias
+      RS_ORIGIN: https://identity.example.com
+      RS_ACCESS_LOG: "true"
+      RS_RATE_PER_SECOND: "100"
+    services:
+      - rs-router-test-ias

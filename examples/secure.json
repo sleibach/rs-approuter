@@ -1,0 +1,20 @@
+{
+  "authenticationMethod": "route",
+  "websockets": {"enabled": true},
+  "routes": [
+    {
+      "source": "^/user/(currentUser|attributes)$",
+      "target": "/$1",
+      "service": "sap-approuter-userapi",
+      "authenticationType": "ias"
+    },
+    {
+      "source": "^/api/(.*)$",
+      "target": "/$1",
+      "destination": "catalog",
+      "authenticationType": "ias",
+      "scope": ["catalog.read"],
+      "httpMethods": ["GET", "HEAD"]
+    }
+  ]
+}
