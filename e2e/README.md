@@ -14,7 +14,10 @@ node e2e/parity.mjs
 SOAK_SECONDS=120 node e2e/soak.mjs
 ```
 
-The reference is @sap/approuter 23.5.0 with the ws dependency overridden to a patched 8.x release. It is installed only for tests. The script starts two child processes, compares status, ETag and payloads against a shared HTTP backend, and closes them. A missing path is compared by status only. The outage test drives a 64 KiB response at concurrency 32, stops responding for one second by closing upstream sockets, verifies 502, then resumes. Its reported throughput and RSS are local process observations.
+- Reference router — `@sap/approuter` 23.5.0, installed only for tests.
+- [Test dependency overrides](package.json) — `ws` 8.x and Axios 1.23.0. Remove each override once the reference router pins a patched version and the audit and compatibility checks pass.
+
+The script starts two child processes, compares status, ETag and payloads against a shared HTTP backend, and closes them. A missing path is compared by status only. The outage test drives a 64 KiB response at concurrency 32, stops responding for one second by closing upstream sockets, verifies 502, then resumes. Its reported throughput and RSS are local process observations.
 
 ## Provision a fresh space
 
