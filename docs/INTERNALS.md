@@ -1,56 +1,94 @@
-# How rs-approuter handles a request
+# Router internals
 
-The executable uses Axum on Tokio and a pooled reqwest client. A consumer supplies the routing descriptor, service bindings and a trusted public origin. A CAP service is one possible upstream. The library does not interpret CDS models, execute business logic or require a Node runtime.
+[Step-by-step request trace](REQUEST.md) · [Configuration](../README.md#configure-an-application) · [Test coverage](../COVERAGE.md)
 
 ## Request path
 
 ```mermaid
 flowchart TD
-    CF[Ingress] --> Gate[Health, metrics, admission and trace]
-    Gate --> Host[Host or subscription dispatch]
+    CF[Ingress] --> Gate{Runtime}
+    Gate --> Probes[Health or metrics]
+    Gate -->|Admitted| Host[Host or subscription dispatch]
     Host --> Hooks[Before hooks]
+    Hooks -->|Early response| Exit
     Hooks --> Match[Validate path and select route]
     Match --> Policy[Method, origin, identity, scope and CSRF]
     Policy --> Local[File, redirect or user API]
     Policy --> HTML[HTML5 repository]
     Policy --> API[Named destination]
     API --> Proxy[HTTP stream or WebSocket]
-    HTML --> Proxy
+    HTML --> Stream[HTTP stream]
+    Stream --> Exit
     Local --> Exit[Headers and reverse after hooks]
     Proxy --> Exit
     Exit --> Client[Response body]
 ```
 
-1. [main.rs](../src/main.rs) binds the socket after configuration succeeds. SIGTERM and SIGINT stop acceptance and initiate graceful HTTP shutdown. Configure a platform termination deadline for stalled clients.
-2. [runtime.rs](../src/runtime.rs) reserves /-/health and /-/metrics ahead of tenant dispatch. Health is liveness only. All other requests share the process rate window and semaphore. The lease is attached to the response body and cloned into an upgraded connection. A client reading slowly still consumes a slot. The service rejects excess work instead of queueing it indefinitely. Library embedders must call protect on the outermost router to get this behavior.
-3. [tenants.rs](../src/tenants.rs) resolves an exact Host value. Each tenant has independent clients, grants, cookie jars, sessions and CSRF state. Only a trusted ingress should set Host. An unknown host gets 421. Never pass an arbitrary browser-supplied host through a rewriting proxy without validation.
-4. [config.rs](../src/config.rs) compiles ordered Rust regular expressions and resolves static destinations once. [lib.rs](../src/lib.rs) validates both the input and rewritten paths. The selected upstream origin and base prefix are immutable. The query string is separate from route matching. A route matching the path but not the method yields to later rules before returning 405. A missing route returns 404.
-5. [policy.rs](../src/policy.rs) checks exact CORS origins, requested methods and headers. Preflights never invoke a backend. Browser writes require a matching CSRF cookie and token unless the application explicitly exempts that route. Validated bearer clients do not rely on ambient cookies. There are up to eight CSRF entries per authenticated user and 8192 for the anonymous store. A fetch response is non-cacheable.
-6. Only explicitly selected headers cross the proxy boundary. Destination bodies stream with backpressure. Known oversized bodies fail before forwarding. If an unknown-length stream exceeds the 16 MiB ceiling, the transfer fails, possibly after the backend has seen a prefix. A response already committed cannot be changed into a 502. Backends must handle incomplete writes safely. No automatic replay of writes is performed.
-7. Extension before hooks can short-circuit dispatch. After hooks run in reverse order for hooks that were entered. Hooks are trusted Rust code and may see secrets. Never log the full request, URL, cookies, tokens, binding document or arbitrary error chain.
+- **Process** — [`main`](../src/main.rs) wraps the Axum router in [`protect`](../src/runtime.rs). All tenants share one rate window and semaphore. Library users must wrap the outer router to enable these controls.
+- **Application** — each [`App`](../src/lib.rs) owns a pooled HTTP client, routes, service grants, sessions and anonymous CSRF state. Tenant routers keep these separate.
+- **Request** — a concurrency permit stays with the response body. Upgraded connections retain a copy. Slow readers and open tunnels consume slots.
+- **Extension** — trusted Rust hooks can change headers or bypass dispatch. Keep credentials, cookies, full URLs, bindings and raw error chains out of logs.
 
 ## Identity and trust
 
-[identity.rs](../src/identity.rs) separates browser sessions from API tokens. RS_PROVIDER and RS_ORIGIN select the XSUAA or IAS binding. RS_IDENTITY is the explicit endpoint alternative. The public origin is configured independently of the Host header.
+- `RS_PROVIDER` and `RS_ORIGIN` select XSUAA or IAS and the trusted public origin. `RS_IDENTITY` supplies explicit endpoints.
+- Configure ingress to validate `Host`. The router builds callback URLs from the configured origin.
+- [`dispatch`](../src/lib.rs) checks identity only on protected routes. If the route lists scopes, **one matching scope suffices**. [Configuration](../src/config.rs) expands `$XSAPPNAME` at load time.
 
-* An HTML GET starts authorization code login with a random one-use state cookie, five-minute server-side state and S256 PKCE. The callback validates and consumes state, exchanges the code and requests UserInfo. The subject comes from that trusted response. Tokens stay on the server. Missing scopes deny access. The router expands $XSAPPNAME only with a configured application name.
-* The session cookie is Secure, HttpOnly and SameSite=Lax. A separate JSESSIONID tells Cloud Foundry to establish affinity before the callback. Gorouter supplies its own affinity cookie. A session is local to one process. A restart or failed instance requires a fresh login. Affinity is not session replication.
-* Refresh is serialized per browser session within 30 seconds of expiry. A successful response rotates any supplied refresh token and scopes. The one-hour session deadline does not slide. A failed refresh never authorizes an expired token. Browser logout requires a same-origin POST. The router invalidates local state, cancels associated tunnels and tries the configured revocation endpoint before redirecting. Revocation is best effort.
-* [trust.rs](../src/trust.rs) accepts RS256 with a key ID from the trusted provider key set. Key discovery never follows a URL from a token. The key set is cached for five minutes. Rotation to an unknown key can temporarily produce 401 until cache expiry. Verification checks issuer, audience, expiration, subject, issued time and any not-before time. A protected request with a bearer token does not fall back to a cookie if verification fails. Scopes are checked before forwarding.
-* POST /logout/backchannel processes form-encoded logout_token. It requires the configured issuer, client audience, expiry, subject, fresh issuance, unique token ID, logout event and no nonce. A supplied session ID must match the provider profile. The replay cache is bounded. This implementation requires subject and expiry and does not implement every optional OIDC variant. Back-channel events apply to the receiving process. Multi-instance deployments need external fan-out or shared state to invalidate all sessions.
-* WebSocket handshakes validate the route and browser origin. Authenticated tunnels close on local cancellation or token deadline. Public tunnels have a 24-hour ceiling. Existing tunnels do not automatically migrate on restart.
+### Browser login
+
+1. A protected `GET` accepting `text/html` without a valid identity starts login. Other unauthenticated requests receive `401`.
+2. [`Sessions::login`](../src/identity.rs) stores the return URI and PKCE verifier, sets `__Host-rs-login` and redirects with an S256 challenge.
+3. `GET /login/callback` compares the state parameter with the cookie, consumes the pending login, exchanges the code and reads the subject from UserInfo.
+4. The router stores the tokens and profile in memory. The browser receives an opaque `__Host-rs-session` cookie with `Secure`, `HttpOnly` and `SameSite=Lax`.
+5. On a protected request within 30 seconds of access-token expiry, `User::refresh` locks the session and rechecks expiry. Concurrent requests reuse a successful refresh. New scopes and refresh tokens replace previous values when supplied.
+6. Same-origin `POST /logout` removes the local session, cancels associated tunnels and attempts token revocation when configured. Revocation is best effort.
+
+### API tokens
+
+1. A `Bearer` credential takes precedence over the session cookie. Verification failure never falls back to the cookie.
+2. [`Trust::verify`](../src/trust.rs) requires RS256 and a key ID. It fetches keys only from the configured JWKS URL. An unknown key can fail until the five-minute cache expires.
+3. Verify signature, issuer, audience, subject, expiry, issued time and any not-before time. [`Provider::bearer`](../src/identity.rs) accepts the client ID or app name as audience and checks access-token claims.
+4. Build a request-local user and evaluate route scopes. Bearer requests do not share a browser session's destination cookies.
+
+### State lifetime
+
+| State | Owner | Limit or eviction |
+|---|---|---|
+| Pending login | App | 8,192 entries, five minutes, single use |
+| Browser session | App | 8,192 entries, fixed one hour with refresh, otherwise the shorter of token lifetime and one hour |
+| [CSRF pairs](../src/policy.rs) | Authenticated user or anonymous app store | 8 per user or 8,192 anonymous, 30 minutes |
+| Destination cookies | User and destination name | Held in a separate cookie jar per name |
+| Logout replay IDs | App | 8,192 entries, 360 seconds |
+
+### Multiple instances
+
+- `JSESSIONID` triggers Cloud Foundry affinity before the OAuth redirect. Gorouter supplies its own affinity cookie. A restart loses in-memory sessions and pending logins.
+- `POST /logout/backchannel` accepts a form-encoded `logout_token`. It requires the client audience, subject, expiry, a fresh issued time, a unique token ID, the logout event and no nonce. A supplied `sid` must match the profile.
+- Logout invalidates matching sessions on the receiving instance. Use external fan-out or shared state to invalidate sessions across instances.
 
 ## Destination and repository flows
 
-[destination.rs](../src/destination.rs) first uses a static destination, then the bound Destination service. A mutex per service prevents concurrent refresh of one client grant. The cache expires 30 seconds before token expiry with a one-hour upper bound. Grants without an expiry are not cached. Anonymous Internet destinations with NoAuthentication can be reused for 30 seconds. User-dependent targets, exchanged tokens, credentials and proxy clients are never put in that public cache.
+1. [`Config::with_services`](../src/config.rs) prefers a static destination. If the name is absent, a Destination service binding must exist.
+2. [`Services::resolve`](../src/destination.rs) checks the public cache for anonymous requests. On a miss, it obtains a service grant and looks up the destination by name. Authenticated lookups include `X-user-token`.
+3. **Internet** — use `NoAuthentication` or the returned `Authorization` header for Basic, OAuth client credentials or user token exchange. User token exchange requires an authenticated user.
+4. **OnPremise** — obtain a separate Connectivity grant and build a proxy client. Principal propagation adds the user token to the proxy headers. The optional location ID selects the Cloud Connector.
+5. **HTML5 repository** — [`App::bearer`](../src/lib.rs) uses a separate app-runtime grant. Repository requests skip Destination service lookup.
 
-Authenticated resolution supplies X-user-token to the bound service. Internet authentication uses the returned Authorization entry. OnPremise targets use the Connectivity proxy with its own client grant. The principal header and optional location header are sent through that proxy. Cookies are isolated by session and destination. Client-supplied Authorization and Cookie are never copied wholesale. The application must enforce its own authorization if it is independently routable.
+| Cached value | Reuse rule |
+|---|---|
+| Destination or Connectivity grant | One refresh at a time per service. Cache for `min(expires_in, 3600) − 30` seconds when expiry exceeds 30 seconds. |
+| Public destination | 30 seconds by name, anonymous Internet requests with `NoAuthentication` only |
+| HTML5 repository grant | Default expiry 300 seconds, maximum 86,400 seconds. Refresh when 30 seconds or less remain. |
 
-The HTML5 repository has a separate cached client grant. Only app-runtime bindings are eligible. UI_DIR and HTML5_REPO_URL are local overrides. Binding material is not needed for the public local-file example.
+- User-specific targets, exchanged tokens and proxy clients stay out of the public destination cache.
+- Independently routable backends must enforce their own authorization.
 
 ## SaaS lifecycle
 
-[subscriptions.rs](../src/subscriptions.rs) is optional. Configure RS_SUBSCRIPTIONS on an XSUAA-bound provider. Use the existing provisioner or an administrator to approve a host, subscription identifier and descriptor before accepting a callback. Tenant IDs are restricted to ASCII letters, digits and hyphens. No URL, file path, identity provider or destination comes from a callback body.
+- **Static** — [`RS_TENANTS`](../src/tenants.rs) loads a host map at startup. The embedding API exposes `subscribe` and `unsubscribe` to trusted Rust callers.
+- **Dynamic** — [`RS_SUBSCRIPTIONS`](../src/subscriptions.rs) uses an XSUAA provider and preapproved tenant descriptors. Use one mode per deployment.
+- **Provisioning** — configure DNS, routing, identity and bindings separately. Accept tenant IDs containing only ASCII letters, digits and hyphens. Callback bodies supply no path, URL, provider or destination.
 
 ```json
 {
@@ -65,18 +103,48 @@ The HTML5 repository has a separate cached client grant. Only app-runtime bindin
 }
 ```
 
-The provider host accepts GET /callback/v1.0/dependencies and PUT or DELETE /callback/v1.0/tenants/{tenantId}. These require a verified access token with the application Callback scope. The dependency list is empty for this implementation. A PUT publishes a generation marker via rename and returns the preapproved URL. A DELETE removes the marker. Each request checks the marker. A changed generation builds a fresh tenant router. For production use a protected shared POSIX volume with atomic rename, outside served directories. Local Cloud Foundry disk is ephemeral. Provision routing, DNS, authentication and service bindings separately. Do not mix RS_TENANTS and RS_SUBSCRIPTIONS.
+1. The provider verifies a bearer token with `$XSAPPNAME.Callback`. `GET /callback/v1.0/dependencies` returns an empty list.
+2. `PUT /callback/v1.0/tenants/{tenantId}` creates a generation marker by atomic rename if absent. Repeated calls return the approved URL without changing the generation.
+3. Each tenant request reads the marker. An unchanged generation reuses the router. A new generation loads the descriptor and builds fresh application state.
+4. `DELETE /callback/v1.0/tenants/{tenantId}` removes the marker and clears the local router. Other instances check the marker on their next request. An inactive host receives `421`.
+
+Store markers on a protected shared POSIX volume outside served directories. Local Cloud Foundry disk is ephemeral and instance-specific.
 
 ## Failure boundaries and operations
 
-| Setting | Default | Effect |
-|---|---|---|
-| BIND_ADDRESS and PORT | 0.0.0.0 and 5000 | Listener |
-| RS_MAX_INFLIGHT | 128 | Process-wide concurrency budget, 1 through 65536 |
-| RS_RATE_PER_SECOND | 0 | Fixed one-second request window, zero disables rate limiting |
-| RS_ACCESS_LOG | false | JSON lines with method, status, trace and span IDs, and time to response headers |
-| RS_METRICS_TOKEN | unset | Enables bearer-protected Prometheus text at /-/metrics with a minimum 32-character secret |
+### Admission and metrics
 
-Health and metrics bypass admission. Keep them behind an appropriate ingress. Export request, rejection, server-error and active-request metrics. Traceparent is validated or generated and propagated to HTTP backends. Timing ends at headers, so long transfers need additional downstream telemetry. This is trace context propagation, without an OTLP exporter.
+1. `/-/health` returns `200` without checking upstreams. `/-/metrics` returns `404` when disabled or `401` for invalid credentials. Both bypass admission and counters.
+2. Increment `rs_requests_total` before checking the fixed one-second rate window. `RS_RATE_PER_SECOND=0` disables the rate check.
+3. Try to acquire a slot without waiting. `RS_MAX_INFLIGHT` defaults to 128 and accepts 1–65,536. `rs_active` counts occupied slots.
+4. Rate or capacity rejection increments `rs_rejected_total` and returns `Retry-After: 1`. These early responses bypass tracing, access logs and `rs_errors_total`.
+5. For admitted requests, [`trace`](../src/runtime.rs) preserves a valid version-00 trace ID and flags or generates a new trace. Each request gets a new span ID. `traceparent` travels to HTTP backends and back to the caller.
+6. A downstream 5xx increments `rs_errors_total`. `RS_ACCESS_LOG=true` logs method, status, trace ID, span ID and `headers_us`. Timing stops at headers and excludes body transfer.
 
-Watch 401 and 403 rates after identity changes, 429 and 503 for admission pressure, and 502 for upstream failures. Correlate by trace ID. Test rollbacks with the same descriptor and bindings. Preserve a working droplet or release artifact. Rolling updates require spare instance capacity. An operator must budget for clients to sign in again when their instance is retired.
+### Troubleshooting
+
+| Router response | First check |
+|---|---|
+| `401` or login redirect | Session affinity, bearer issuer, audience and cached signing keys |
+| `403` | Route scopes, preflight grant, browser origin or `X-CSRF-Token: Required` |
+| `404` or `405` | Path, local file and `Allow` header |
+| `421` | Exact host, identity origin and active tenant marker |
+| `429` | Process rate window shared by all tenants |
+| `502` | Dispatch error, token exchange, destination lookup, upstream transport or response size |
+| `503` | Concurrency permits, CSRF store capacity or subscription storage |
+
+- Upstream HTTP statuses also pass through. Correlate trace IDs with backend logs before attributing an error to the router.
+- Set `RS_METRICS_TOKEN` to a secret of at least 32 bytes to enable bearer-protected Prometheus output. Restrict ingress to operational endpoints.
+- Reserve capacity for rolling updates. Keep the prior artifact and descriptor together. Expect fresh logins as instances retire.
+
+### Local verification
+
+[Process tests](../tests/process.rs) start loopback fixtures. [Live tests](../e2e/README.md) require dedicated Cloud Foundry bindings.
+
+```sh
+cargo test --locked --test process authenticated_session
+cargo test --locked --test process bound_identity_lifecycle
+cargo test --locked --test process caches_only_public_targets_and_service_credentials
+cargo test --locked --test process subscriptions_are_authenticated_isolated_and_durable
+cargo test --locked --test process admission_and_streams
+```

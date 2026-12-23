@@ -2,7 +2,14 @@
 
 A standalone Rust HTTP router for public and authenticated services, local files and SAP HTML5 Application Repository content. Applications supply their own routes and destinations. No CAP runtime is required.
 
-[Architecture and internals](docs/INTERNALS.md) · [Verification results](COVERAGE.md) · [Hybrid and Cloud Foundry lab](e2e/README.md)
+## How it works
+
+1. [Trace a request](docs/REQUEST.md) from route matching to the upstream response.
+2. [Follow login and token refresh](docs/INTERNALS.md#identity-and-trust) across browser sessions and API calls.
+3. [Inspect destination caches](docs/INTERNALS.md#destination-and-repository-flows) and [tenant state](docs/INTERNALS.md#saas-lifecycle).
+4. [Diagnose failures](docs/INTERNALS.md#failure-boundaries-and-operations) with HTTP status codes and process metrics.
+
+[Verification results](COVERAGE.md) · [Hybrid and Cloud Foundry lab](e2e/README.md)
 
 **Experimental, independent community project.** This implements a subset of SAP Approuter behavior. SAP does not maintain or support this project. Check [compatibility and limitations](COVERAGE.md) before adoption.
 
